@@ -1,0 +1,158 @@
+import AppKit
+import SwiftUI
+
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
+    private(set) var shelf: Shelf!, prefs: Prefs!, panel: PanelController!, watcher: Watcher!
+    private let hotKey = HotKey()
+    private var status: NSStatusItem!
+    private(set) var settings: NSWindow?, editor: NSWindow?
+    private var toastPanel: NSPanel?, toastID = 0
+    private var hourly: Timer?
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        // 自测用：DUDUPASTE_TEST=目录 时，数据、设置、剪贴板都用单独的一份
+        let test = ProcessInfo.processInfo.environment["DUDUPASTE_TEST"]
+        let dir = test.map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("DuduPaste")
+        let store: Store
+        do { store = try Store(dir: dir) } catch {
+            NSApp.activate()
+            let a = NSAlert(); a.messageText = "DuduPaste 打不开数据"; a.informativeText = "\(error.localizedDescription)\n\(dir.path)"; a.runModal()
+            return NSApp.terminate(nil)
+        }
+        prefs = Prefs(test == nil ? .standard : UserDefaults(suiteName: "app.dudupaste.test")!)
+        shelf = Shelf(store: store, prefs: prefs, pasteboard: test == nil ? .general : NSPasteboard(name: .init("app.dudupaste.test")))
+        if !prefs.launchedBefore {
+            shelf.attempt { try store.save(["常用内容", "实用链接", "AI"].enumerated().map { Board(id: UUID().uuidString, name: $1, color: $0) }) }
+            shelf.reload()
+        }
+        panel = PanelController(shelf)
+        shelf.close = { [unowned self] in panel.hideNow() }
+        shelf.pasteIntoFrontApp = { [unowned self] in pasteIntoFrontApp() }
+        shelf.openSettings = { [unowned self] in showSettings() }
+        shelf.openEditor = { [unowned self] in showEditor($0, list: $1) }
+        shelf.toast = { [unowned self] in toast($0) }
+        watcher = Watcher(shelf)
+        prune()
+        hourly = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.prune() } }
+
+        hotKey.action = { [unowned self] in panel.toggle() }
+        NSApp.mainMenu = mainMenu()
+        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        status.button?.image = NSImage(systemSymbolName: "cat.fill", accessibilityDescription: "DuduPaste")
+        status.menu = NSMenu(); status.menu?.delegate = self
+        if !hotKey.set(prefs.shortcut) { toast("快捷键 \(prefs.shortcut.label) 注册失败，请在设置里换一个") }
+        if !prefs.launchedBefore { prefs.launchedBefore = true; showSettings() }
+    }
+
+    /// 从启动台或聚焦再次打开时，直接呼出
+    func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { panel?.show(); return false }
+
+    private func prune() { shelf.attempt { try shelf.store.prune(prefs.limits) }; shelf.reload() }
+
+    // MARK: 粘贴
+
+    private func pasteIntoFrontApp() {
+        guard prefs.autoPaste else { return toast("已复制，按 ⌘V 粘贴") }
+        guard AXIsProcessTrusted() else { return toast("已复制，按 ⌘V 粘贴（在设置里开启权限后可以自动粘贴）") }
+        // 等键盘焦点回到原来的窗口，并等用户松开呼出时按住的修饰键
+        func send(_ tries: Int) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                let held = CGEventSource.flagsState(.combinedSessionState).intersection([.maskShift, .maskAlternate, .maskControl])
+                if !held.isEmpty, tries < 15 { return send(tries + 1) }
+                let source = CGEventSource(stateID: .combinedSessionState)
+                for down in [true, false] {
+                    let e = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: down)
+                    e?.flags = .maskCommand
+                    e?.post(tap: .cghidEventTap)
+                }
+            }
+        }
+        send(0)
+    }
+
+    // MARK: 菜单
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        func add(_ title: String, _ action: Selector) { menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self }
+        add("打开剪贴板（\(prefs.shortcut.label)）", #selector(openShelf))
+        add(prefs.paused ? "继续记录" : "暂停记录", #selector(togglePause))
+        menu.addItem(.separator())
+        add("设置…", #selector(showSettings))
+        add("退出 DuduPaste", #selector(quit))
+    }
+    @objc private func openShelf() { panel.show() }
+    @objc private func togglePause() { prefs.paused.toggle() }
+    @objc private func quit() { NSApp.terminate(nil) }
+
+    /// 没有菜单栏也要有主菜单，否则输入框里的 ⌘C ⌘V ⌘Z 不起作用
+    private func mainMenu() -> NSMenu {
+        let main = NSMenu()
+        func sub(_ title: String, _ items: [(String, Selector, String)]) {
+            let m = NSMenu(title: title)
+            for (t, a, k) in items { m.addItem(withTitle: t, action: a, keyEquivalent: k) }
+            main.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = m
+        }
+        sub("DuduPaste", [("关闭窗口", #selector(NSWindow.performClose(_:)), "w"), ("退出 DuduPaste", #selector(NSApplication.terminate(_:)), "q")])
+        sub("编辑", [("撤销", Selector(("undo:")), "z"), ("重做", Selector(("redo:")), "Z"), ("剪切", #selector(NSText.cut(_:)), "x"), ("拷贝", #selector(NSText.copy(_:)), "c"),
+                   ("粘贴", #selector(NSText.paste(_:)), "v"), ("全选", #selector(NSText.selectAll(_:)), "a")])
+        return main
+    }
+
+    // MARK: 窗口
+
+    private func window(_ title: String, _ view: some View, resizable: Bool = false) -> NSWindow {
+        let w = NSWindow(contentViewController: NSHostingController(rootView: view))
+        w.title = title
+        w.styleMask = resizable ? [.titled, .closable, .resizable] : [.titled, .closable]
+        w.isReleasedWhenClosed = false
+        w.collectionBehavior = .moveToActiveSpace
+        w.delegate = self
+        w.center()
+        return w
+    }
+
+    @objc private func showSettings() {
+        panel.hide()
+        if settings == nil { settings = window("DuduPaste 设置", SettingsView(prefs: prefs, shelf: shelf, setHotKey: { [unowned self] in hotKey.set($0) })) }
+        front(settings)
+    }
+
+    private func showEditor(_ item: Item?, list: String) {
+        let full = item.flatMap { i in shelf.attempt { try shelf.store.item(i.id) } ?? nil }
+        if item != nil, full == nil { return }
+        panel.hide()
+        editor?.close()
+        editor = window(item == nil ? "新建常用内容" : "编辑", EditorView(shelf: shelf, item: full, list: list) { [unowned self] in editor?.close() }, resizable: true)
+        front(editor)
+    }
+
+    private func front(_ w: NSWindow?) { NSApp.unhide(nil); NSApp.activate(); w?.makeKeyAndOrderFront(nil) }
+
+    func windowWillClose(_ n: Notification) {
+        let closing = n.object as? NSWindow
+        if closing === settings { settings = nil; hotKey.set(prefs.shortcut) }
+        if closing === editor { editor = nil }
+        // 没有别的窗口了就隐藏自己，把焦点还给原来的 app，不然接着呼出会粘贴到自己身上
+        if settings == nil, editor == nil { NSApp.hide(nil) }
+    }
+
+    // MARK: 提示
+
+    private func toast(_ text: String) {
+        toastPanel?.orderOut(nil)
+        let host = NSHostingView(rootView: Text(text).font(.system(size: 13, weight: .medium)).padding(.horizontal, 18).padding(.vertical, 11).fixedSize())
+        let size = host.fittingSize
+        let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.contentView = glass(host, radius: size.height / 2); p.hasShadow = true; p.isOpaque = false; p.backgroundColor = .clear; p.hidesOnDeactivate = false; p.ignoresMouseEvents = true; p.canHide = false
+        p.isReleasedWhenClosed = false
+        p.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3); p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.screens[0]
+        p.setFrame(NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.minY + (panel?.isOpen == true ? ShelfView.height + 20 : 110), width: size.width, height: size.height), display: true)
+        p.orderFront(nil)
+        toastPanel = p; toastID += 1
+        let id = toastID
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in if self?.toastID == id { self?.toastPanel?.orderOut(nil) } }
+    }
+}
