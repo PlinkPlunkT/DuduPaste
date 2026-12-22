@@ -4,7 +4,7 @@ import SwiftUI
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private(set) var shelf: Shelf!, prefs: Prefs!, panel: PanelController!, watcher: Watcher!
     private let hotKey = HotKey()
-    private var status: NSStatusItem!
+    private(set) var status: NSStatusItem!
     private(set) var settings: NSWindow?, editor: NSWindow?
     private var toastPanel: NSPanel?, toastID = 0
     private var hourly: Timer?
@@ -18,7 +18,7 @@ import SwiftUI
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("DuduPaste")
         let store: Store
         do { store = try Store(dir: dir) } catch {
-            NSApp.activate()
+            NSApp.activate(ignoringOtherApps: true)
             let a = NSAlert(); a.messageText = "DuduPaste 打不开数据"; a.informativeText = "\(error.localizedDescription)\n\(dir.path)"; a.runModal()
             return NSApp.terminate(nil)
         }
@@ -41,7 +41,7 @@ import SwiftUI
         hotKey.action = { [unowned self] in panel.toggle() }
         NSApp.mainMenu = mainMenu()
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        status.button?.image = NSImage(systemSymbolName: "cat.fill", accessibilityDescription: "DuduPaste")
+        status.button?.image = OldSystem.menuIcon
         status.menu = NSMenu(); status.menu?.delegate = self
         if !hotKey.set(prefs.shortcut) { toast("快捷键 \(prefs.shortcut.label) 注册失败，请在设置里换一个") }
         if !prefs.launchedBefore { prefs.launchedBefore = true; showSettings() }

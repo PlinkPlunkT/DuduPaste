@@ -7,10 +7,20 @@ private final class KeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
+/// 旧系统上的替代外观。自测时设 DUDUPASTE_OLD=1，可以在新系统上看到旧系统的样子
+@MainActor enum OldSystem {
+    static let forced = ProcessInfo.processInfo.environment["DUDUPASTE_OLD"] != nil
+    /// 猫图标 macOS 14 才有，更早的用猫爪
+    static var menuIcon: NSImage? {
+        (forced ? nil : NSImage(systemSymbolName: "cat.fill", accessibilityDescription: "DuduPaste"))
+            ?? NSImage(systemSymbolName: "pawprint.fill", accessibilityDescription: "DuduPaste")
+    }
+}
+
 /// 一块浮着的玻璃，内容放在上面。macOS 26 起用系统的液态玻璃：通透度跟随系统设置，系统升级后样式也跟着变；更早的系统用毛玻璃
 @MainActor func glass(_ content: NSView, radius: CGFloat) -> NSView {
     content.autoresizingMask = [.width, .height]
-    if #available(macOS 26, *) {
+    if #available(macOS 26, *), !OldSystem.forced {
         let g = NSGlassEffectView()
         g.style = .regular; g.cornerRadius = radius; g.contentView = content
         return g
@@ -24,7 +34,7 @@ private final class KeyPanel: NSPanel {
 }
 
 private final class TintView: NSView {
-    override func draw(_ r: NSRect) { NSColor.windowBackgroundColor.withAlphaComponent(0.72).setFill(); r.fill() }
+    override func draw(_ r: NSRect) { NSColor.windowBackgroundColor.withAlphaComponent(0.72).setFill(); bounds.fill() }
 }
 
 /// 屏幕底部的呼出条。它能接键盘，但不会让当前 app 失去激活状态，所以选完能直接粘贴回去。

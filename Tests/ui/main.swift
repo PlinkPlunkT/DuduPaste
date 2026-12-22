@@ -43,13 +43,12 @@ var calmBackdrop = false
     return w
 }
 
-/// 几个自己的窗口合在一起截
+/// 连同垫在下面的背景一起，按屏幕上实际合成的样子截（只截这两个窗口的话，毛玻璃会变成纯色）。范围不超出背景窗口，拍不到别的内容
 @MainActor func shot(_ name: String, over back: NSWindow, _ w: NSWindow) {
-    typealias Fn = @convention(c) (CGRect, CFArray, UInt32) -> Unmanaged<CGImage>?
-    guard w.windowNumber > 0, back.windowNumber > 0, let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImageFromArray") else { return print("  没有窗口可截：\(name)") }
-    var ids = [w, back].map { UnsafeRawPointer(bitPattern: UInt($0.windowNumber)) }
-    let list = CFArrayCreate(nil, &ids, ids.count, nil)!
-    guard let image = unsafeBitCast(f, to: Fn.self)(.null, list, 1)?.takeRetainedValue() else { return print("  截图失败：\(name)") }
+    typealias Fn = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+    guard w.windowNumber > 0, back.isVisible, let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return print("  没有窗口可截：\(name)") }
+    let b = back.frame, area = CGRect(x: b.minX, y: NSScreen.screens[0].frame.height - b.maxY, width: b.width, height: b.height)
+    guard let image = unsafeBitCast(f, to: Fn.self)(area, 4 | 8, UInt32(w.windowNumber), 0)?.takeRetainedValue() else { return print("  截图失败：\(name)") }
     try! NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!.write(to: out.appendingPathComponent(name + ".png"))
 }
 
@@ -93,7 +92,7 @@ var calmBackdrop = false
     }
     defer { clicks.map(NSEvent.removeMonitor); NSWorkspace.shared.notificationCenter.removeObserver(switches); NotificationCenter.default.removeObserver(resigns) }
     app.settings?.close(); await wait(0.4)
-    check(NSImage(systemSymbolName: "cat.fill", accessibilityDescription: nil) != nil, "菜单栏的猫图标")
+    check(app.status?.button?.image != nil, OldSystem.forced ? "菜单栏的猫爪图标（旧系统）" : "菜单栏的猫图标")
     check(!NSApp.isActive && NSWorkspace.shared.frontmostApplication?.processIdentifier != me, "关掉设置窗口后，焦点还给原来的 app")
     let previous = front()
 

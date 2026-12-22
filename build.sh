@@ -3,7 +3,7 @@
 # ./build.sh release   打 Intel 和 Apple 芯片通用的 zip，放在 dist/
 set -euo pipefail
 cd "$(dirname "$0")"
-version=1.0.1
+version=1.0.2
 mode="${1:-install}"
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 app="$out/DuduPaste.app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -11,7 +11,7 @@ app="$out/DuduPaste.app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resource
 archs=("$(uname -m)"); [ "$mode" = release ] && archs=(arm64 x86_64)
 pids=()
 for a in "${archs[@]}"; do
-  swiftc -O -target "$a-apple-macosx14.0" Sources/Core/*.swift Sources/App/*.swift -o "$out/$a" & pids+=($!)
+  swiftc -O -target "$a-apple-macosx13.0" Sources/Core/*.swift Sources/App/*.swift -o "$out/$a" & pids+=($!)
 done
 for p in "${pids[@]}"; do wait "$p"; done
 lipo -create "${archs[@]/#/$out/}" -output "$app/Contents/MacOS/DuduPaste"
@@ -30,7 +30,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$version</string>
   <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
   <key>CFBundleLocalizations</key><array><string>zh-Hans</string></array>
-  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

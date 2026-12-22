@@ -11,10 +11,10 @@ A clipboard history tool for macOS. Press ⇧⌘V and a shelf slides up from the
 - Pinboards for things you use often; they never expire
 - Configurable history size and age
 - Type to search, Space to preview, Return to paste, ⌘1–9 to paste directly
-- Liquid Glass on macOS 26 and later
+- Liquid Glass on macOS 26 and later, standard blur on older versions
 - Works offline. Content marked confidential by password managers is not recorded. The local database is **not encrypted**
 
-**Install (macOS 14+):** download the zip from [Releases](https://github.com/PlinkPlunkT/DuduPaste/releases) and move `DuduPaste.app` to Applications. The app is not notarized, so the first launch is blocked: go to System Settings → Privacy & Security and click Open Anyway. To paste automatically, grant Accessibility permission when prompted on your first paste. Both steps are needed again after each update.
+**Install (macOS 13+):** download the zip from [Releases](https://github.com/PlinkPlunkT/DuduPaste/releases) and move `DuduPaste.app` to Applications. The app is not notarized, so the first launch is blocked: go to System Settings → Privacy & Security and click Open Anyway. To paste automatically, grant Accessibility permission when prompted on your first paste. Both steps are needed again after each update.
 
 **Build:** with the Xcode command line tools (macOS 26 SDK) installed, run `./build.sh`.
 

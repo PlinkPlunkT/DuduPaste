@@ -118,11 +118,11 @@ struct ShelfView: View {
                     LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 18)
                 }
             }
-            .onChange(of: shelf.selection) { _, id in
+            .onChange(of: shelf.selection) { id in
                 guard let id else { return }
                 withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo(id) }
             }
-            .onChange(of: shelf.jumpToStart) { _, _ in
+            .onChange(of: shelf.jumpToStart) { _ in
                 if let first = shelf.items.first { proxy.scrollTo(first.id, anchor: .trailing) }
             }
         }
@@ -190,7 +190,7 @@ private struct BoardTab: View {
                 TextField("分类名", text: $draft).textFieldStyle(.plain).frame(width: 96).focused($focused)
                     .onSubmit { shelf.rename(board.id, to: draft) }
                     .onExitCommand { shelf.renaming = nil }
-                    .onChange(of: focused) { _, now in if !now, shelf.renaming == board.id { shelf.rename(board.id, to: draft) } }
+                    .onChange(of: focused) { now in if !now, shelf.renaming == board.id { shelf.rename(board.id, to: draft) } }
             }
             .onAppear { draft = board.name; DispatchQueue.main.async { focused = true } }
         } else {
@@ -272,7 +272,7 @@ private struct SearchBox: View {
         }
         .background(open ? Color.primary.opacity(0.1) : .clear, in: Capsule())
         .animation(.easeOut(duration: 0.15), value: open)
-        .onChange(of: shelf.jumpToStart) { _, _ in if shelf.query.isEmpty, shelf.searchField?.stringValue.isEmpty != false { open = false } }
+        .onChange(of: shelf.jumpToStart) { _ in if shelf.query.isEmpty, shelf.searchField?.stringValue.isEmpty != false { open = false } }
     }
 }
 
