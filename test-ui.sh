@@ -8,5 +8,5 @@ defaults delete app.dudupaste.test 2>/dev/null || true
 # 换一个不会撞上的快捷键
 defaults write app.dudupaste.test shortcut -dict code -int 9 modifiers -int 6912 label "⌃⌥⇧⌘V"
 sips -Z 700 -s format png Resources/AppIcon.icns --out "$shots/sample.png" >/dev/null
-swiftc -target arm64-apple-macosx14.0 Sources/Core/*.swift $(ls Sources/App/*.swift | grep -v main.swift) Tests/ui/main.swift -o "$out/ui"
+swiftc -target "$(uname -m)-apple-macosx14.0" Sources/Core/*.swift $(ls Sources/App/*.swift | grep -v main.swift) Tests/ui/main.swift -o "$out/ui"
 DUDUPASTE_TEST="$out/data" "$out/ui" "$shots"

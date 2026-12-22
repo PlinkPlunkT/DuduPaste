@@ -7,8 +7,8 @@ permissions:
   contents: write
 jobs:
   release:
-    runs-on: macos-26
-    timeout-minutes: 15
+    runs-on: macos-26-intel    # Apple 芯片的机器常常排不上队；打出来的包两种芯片通用
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - name: 标签要和 build.sh 里的版本号一致
