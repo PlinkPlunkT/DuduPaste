@@ -55,6 +55,8 @@
 ./test-ui.sh 截图目录  # 界面自测，约 25 秒，会弹出呼出条；用单独的数据和剪贴板
 ```
 
+发新版：改 `build.sh` 里的版本号和 `docs/release-notes.md`，提交后推送对应的标签（例如 `v1.0.1`），GitHub Actions 会自动打包发布。
+
 `Sources/Core` 是数据和剪贴板读写，`Sources/App` 是界面。没有第三方依赖。
 
 ## 许可证

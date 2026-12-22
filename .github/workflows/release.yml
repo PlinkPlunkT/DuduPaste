@@ -1,0 +1,23 @@
+# 推送 v1.2.3 这样的标签时，测试、打包并发布到 Releases
+name: 发布
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: 标签要和 build.sh 里的版本号一致
+        run: grep -qx "version=${GITHUB_REF_NAME#v}" build.sh
+      - name: 数据层自测
+        run: ./test.sh
+      - name: 打包
+        run: ./build.sh release
+      - name: 发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.zip --verify-tag --title "DuduPaste ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md
