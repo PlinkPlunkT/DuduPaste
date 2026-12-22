@@ -8,6 +8,8 @@ import SwiftUI
     private(set) var settings: NSWindow?, editor: NSWindow?
     private var toastPanel: NSPanel?, toastID = 0
     private var hourly: Timer?
+    private let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+    var askAccess: () -> Void = Access.request
 
     func applicationDidFinishLaunching(_ n: Notification) {
         // 自测用：DUDUPASTE_TEST=目录 时，数据、设置、剪贴板都用单独的一份
@@ -54,7 +56,12 @@ import SwiftUI
 
     private func pasteIntoFrontApp() {
         guard prefs.autoPaste else { return toast("已复制，按 ⌘V 粘贴") }
-        guard AXIsProcessTrusted() else { return toast("已复制，按 ⌘V 粘贴（在设置里开启权限后可以自动粘贴）") }
+        guard AXIsProcessTrusted() else {
+            toast("已复制，按 ⌘V 粘贴。开启“辅助功能”权限后可以自动粘贴")
+            // 每个版本只主动问一次；更新后签名变了，之前的授权会失效，所以要再问
+            if prefs.accessAskedVersion != version { prefs.accessAskedVersion = version; askAccess() }
+            return
+        }
         // 等键盘焦点回到原来的窗口，并等用户松开呼出时按住的修饰键
         func send(_ tries: Int) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
@@ -110,6 +117,10 @@ import SwiftUI
         w.collectionBehavior = .moveToActiveSpace
         w.delegate = self
         w.center()
+        // 开在鼠标所在的屏幕上
+        if let s = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })?.visibleFrame {
+            w.setFrameOrigin(NSPoint(x: s.midX - w.frame.width / 2, y: s.minY + max(0, (s.height - w.frame.height) * 0.6)))
+        }
         return w
     }
 
@@ -128,14 +139,26 @@ import SwiftUI
         front(editor)
     }
 
-    private func front(_ w: NSWindow?) { NSApp.unhide(nil); NSApp.activate(); w?.makeKeyAndOrderFront(nil) }
+    /// 只在菜单栏的 app 直接请求激活会被系统拒绝，窗口就落在别的 app 后面。
+    /// 所以开窗口期间先变成普通 app（程序坞里会有图标，⌘Tab 也能切回来），关掉窗口再变回去
+    private func front(_ w: NSWindow?) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.unhide(nil)
+        w?.orderFrontRegardless()
+        // 等菜单或呼出条收起、焦点交还之后再激活，不然会被抢回去
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            guard let w, w.isVisible else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            w.makeKeyAndOrderFront(nil)
+        }
+    }
 
     func windowWillClose(_ n: Notification) {
         let closing = n.object as? NSWindow
         if closing === settings { settings = nil; hotKey.set(prefs.shortcut) }
         if closing === editor { editor = nil }
         // 没有别的窗口了就隐藏自己，把焦点还给原来的 app，不然接着呼出会粘贴到自己身上
-        if settings == nil, editor == nil { NSApp.hide(nil) }
+        if settings == nil, editor == nil { NSApp.hide(nil); NSApp.setActivationPolicy(.accessory) }
     }
 
     // MARK: 提示

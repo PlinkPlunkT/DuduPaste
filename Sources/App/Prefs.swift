@@ -32,6 +32,21 @@ struct Shortcut: Equatable {
     }
 }
 
+enum Access {
+    /// 弹出系统的“辅助功能”授权提示
+    static func request() {
+        guard !AXIsProcessTrusted() else { return }
+        // 旧版本留下的授权已经失效，系统设置里却还显示开着；先清掉自己的那条，用户才能重新打开
+        if let id = Bundle.main.bundleIdentifier {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil"); p.arguments = ["reset", "Accessibility", id]
+            p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+            if (try? p.run()) != nil { p.waitUntilExit() }
+        }
+        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    }
+}
+
 /// 用户设置，存在 UserDefaults
 @MainActor final class Prefs: ObservableObject {
     static let defaultExcluded = ["com.apple.Passwords", "com.apple.keychainaccess", "com.1password.1password", "com.bitwarden.desktop"]
@@ -47,6 +62,8 @@ struct Shortcut: Equatable {
         didSet { store.set(["code": Int(shortcut.code), "modifiers": Int(shortcut.modifiers), "label": shortcut.label], forKey: "shortcut") }
     }
     @Published var paused = false                                                                // 不保存：重启后总是继续记录
+    /// 上次主动请求“辅助功能”权限时的版本
+    var accessAskedVersion: String { get { store.string(forKey: "accessAskedVersion") ?? "" } set { store.set(newValue, forKey: "accessAskedVersion") } }
     var launchedBefore: Bool { get { store.bool(forKey: "launchedBefore") } set { store.set(newValue, forKey: "launchedBefore") } }
 
     init(_ store: UserDefaults) {

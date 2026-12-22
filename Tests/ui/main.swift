@@ -3,7 +3,7 @@ import AppKit
 import Carbon.HIToolbox
 
 let out = URL(fileURLWithPath: CommandLine.arguments[1])
-var failures = 0
+var failures = 0, interruptions = 0
 func check(_ ok: Bool, _ what: String, line: Int = #line) {
     print(ok ? "  通过" : "✗ 失败 (第 \(line) 行)", what)
     if !ok { failures += 1 }
@@ -14,7 +14,7 @@ func check(_ ok: Bool, _ what: String, line: Int = #line) {
 /// 只截自己的窗口，不需要录屏权限
 @MainActor func shot(_ name: String, _ w: NSWindow?) {
     typealias Fn = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
-    guard let w, let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return print("  没有窗口可截：\(name)") }
+    guard let w, w.windowNumber > 0, let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return print("  没有窗口可截：\(name)") }
     guard let image = unsafeBitCast(f, to: Fn.self)(.null, 8, UInt32(w.windowNumber), 1)?.takeRetainedValue() else { return print("  截图失败：\(name)") }
     try! NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!.write(to: out.appendingPathComponent(name + ".png"))
 }
@@ -46,11 +46,19 @@ var calmBackdrop = false
 /// 几个自己的窗口合在一起截
 @MainActor func shot(_ name: String, over back: NSWindow, _ w: NSWindow) {
     typealias Fn = @convention(c) (CGRect, CFArray, UInt32) -> Unmanaged<CGImage>?
-    guard let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImageFromArray") else { return }
+    guard w.windowNumber > 0, back.windowNumber > 0, let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImageFromArray") else { return print("  没有窗口可截：\(name)") }
     var ids = [w, back].map { UnsafeRawPointer(bitPattern: UInt($0.windowNumber)) }
     let list = CFArrayCreate(nil, &ids, ids.count, nil)!
     guard let image = unsafeBitCast(f, to: Fn.self)(.null, list, 1)?.takeRetainedValue() else { return print("  截图失败：\(name)") }
     try! NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!.write(to: out.appendingPathComponent(name + ".png"))
+}
+
+/// 屏幕上最靠前的普通窗口是不是它（只读窗口顺序，不需要权限）
+@MainActor func isFrontmost(_ w: NSWindow?) -> Bool {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    let first = list.first { $0[kCGWindowLayer as String] as? Int == 0 }
+    if w == nil || first?[kCGWindowNumber as String] as? Int != w?.windowNumber { print("    最前面的是：\(first?[kCGWindowOwnerName as String] ?? "-")，自己激活：\(NSApp.isActive)") }
+    return w != nil && first?[kCGWindowNumber as String] as? Int == w?.windowNumber
 }
 
 @MainActor func press(_ code: Int, _ chars: String = "", _ flags: NSEvent.ModifierFlags = [], in w: NSWindow) async {
@@ -72,6 +80,18 @@ var calmBackdrop = false
     }
     func front() -> String { NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "" }
     let me = ProcessInfo.processInfo.processIdentifier
+    // 测试期间有人点鼠标或切换 app，呼出条会按设计收起。记下来，免得误以为是 bug
+    let began = Date()
+    func note(_ what: String) { interruptions += 1; print(String(format: "    [%.1fs] ", Date().timeIntervalSince(began)) + what) }
+    let clicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { _ in MainActor.assumeIsolated { note("有人在别处点了鼠标") } }
+    let switches = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
+        let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        MainActor.assumeIsolated { print(String(format: "    [%.1fs] 前台变成 ", Date().timeIntervalSince(began)) + (a?.localizedName ?? "-")) }
+    }
+    let resigns = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: w, queue: .main) { _ in
+        MainActor.assumeIsolated { print(String(format: "    [%.1fs] 呼出条失去键盘，仍开着：", Date().timeIntervalSince(began)) + "\(panel.isOpen)") }
+    }
+    defer { clicks.map(NSEvent.removeMonitor); NSWorkspace.shared.notificationCenter.removeObserver(switches); NotificationCenter.default.removeObserver(resigns) }
     app.settings?.close(); await wait(0.4)
     check(NSImage(systemSymbolName: "cat.fill", accessibilityDescription: nil) != nil, "菜单栏的猫图标")
     check(!NSApp.isActive && NSWorkspace.shared.frontmostApplication?.processIdentifier != me, "关掉设置窗口后，焦点还给原来的 app")
@@ -168,6 +188,8 @@ var calmBackdrop = false
 
     print("粘贴")
     let pb = shelf.pasteboard
+    var asked = 0
+    app.askAccess = { asked += 1 }              // 自测时不真的弹系统提示
     await press(kVK_ANSI_4, "4", .command, in: w); await wait(0.3)
     check(pb.string(forType: .string) == "https://developer.apple.com/documentation/appkit/nspasteboard" && !panel.isOpen && !w.isVisible, "⌘4 用第 4 条并收起")
     await wait(0.6); panel.show(); await wait(0.4)
@@ -175,6 +197,8 @@ var calmBackdrop = false
     await press(kVK_RightArrow, in: w); await press(kVK_Return, "\r", in: w)
     check(pb.string(forType: .string) == "138 0000 0000" && !w.isVisible, "回车粘贴")
     await wait(0.06); check(!NSApp.isActive && !w.isKeyWindow && front() == previous, "发 ⌘V 之前，键盘焦点已经回到原来的 app")
+
+    check(AXIsProcessTrusted() || asked == 1, "没有权限时，粘贴了两次，只弹一次授权提示")
 
     print("监听剪贴板")
     pb.clearContents(); pb.setString("刚复制的", forType: .string); await wait(0.9)
@@ -206,10 +230,21 @@ var calmBackdrop = false
     print("窗口")
     panel.show(); await wait(0.4); shelf.openEditor(nil, board.id); await wait(0.6)
     check(!panel.isOpen && app.editor?.isVisible == true, "新建内容窗口"); shot("a-editor", app.editor); app.editor?.close()
-    shelf.openSettings(); await wait(0.6); shot("b-settings", app.settings); app.settings?.close()
+    await wait(0.4)
+    check(front() == previous, "关掉编辑窗口后回到原来的 app")
+    panel.show(); await wait(0.4); shelf.openSettings(); await wait(0.8)
+    check(isFrontmost(app.settings) && NSApp.isActive && app.settings?.isKeyWindow == true, "从呼出条打开设置：窗口在最前面")
+    shot("b-settings", app.settings); app.settings?.close(); await wait(0.5)
+    let menu = NSMenu(); app.menuNeedsUpdate(menu)
+    let item = menu.items.first { $0.title == "设置…" }!
+    NSApp.sendAction(item.action!, to: item.target, from: item); await wait(0.8)
+    check(isFrontmost(app.settings) && NSApp.isActive && app.settings?.isKeyWindow == true, "从菜单栏图标打开设置：窗口在最前面")
+    app.settings?.close(); await wait(0.5)
+    check(front() == previous && NSApp.activationPolicy() == .accessory, "关掉设置后回到原来的 app，程序坞里不留图标")
     panel.show(); await wait(0.3); await press(kVK_Escape, in: w); await wait(0.4); check(!w.isVisible, "Esc 收起")
 }
 
+setvbuf(stdout, nil, _IONBF, 0)        // 崩溃时也能看到跑到哪一步
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     let delegate = AppDelegate()
@@ -217,7 +252,7 @@ MainActor.assumeIsolated {
     app.setActivationPolicy(.accessory)
     Task { @MainActor in
         await wait(0.8); await run(delegate)
-        print(failures == 0 ? "全部通过" : "\(failures) 项失败"); fflush(stdout)
+        print(failures == 0 ? "全部通过" : "\(failures) 项失败" + (interruptions > 0 ? "（期间有 \(interruptions) 次鼠标点击，请重跑）" : "")); fflush(stdout)
         exit(failures == 0 ? 0 : 1)
     }
     withExtendedLifetime(delegate) { app.run() }

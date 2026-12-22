@@ -63,7 +63,7 @@ struct SettingsView: View {
                     HStack {
                         Label("需要“辅助功能”权限，没开时只会复制，要自己按 ⌘V", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                         Spacer()
-                        Button("去开启") { _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary) }
+                        Button("去开启", action: Access.request)
                     }
                     .font(.callout)
                 }

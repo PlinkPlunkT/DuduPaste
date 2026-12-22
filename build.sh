@@ -3,7 +3,7 @@
 # ./build.sh release   打 Intel 和 Apple 芯片通用的 zip，放在 dist/
 set -euo pipefail
 cd "$(dirname "$0")"
-version=1.0.0
+version=1.0.1
 mode="${1:-install}"
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 app="$out/DuduPaste.app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
