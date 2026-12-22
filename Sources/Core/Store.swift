@@ -7,10 +7,16 @@ struct StoreError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-/// SQLite 存条目，blobs/ 存原始数据（按内容哈希命名，历史和分类共用一份）。只在主线程用。
+/// SQLite 存条目，blobs/ 存原始数据，files/ 存文件副本（都按内容哈希命名，历史和分类共用一份）。只在主线程用。
 final class Store {
     static let history = "history"
     let dir: URL
+    /// 文件副本所在的目录
+    let files: URL
+    /// 有副本的条目：内容哈希 → 大小
+    private(set) var copies: [String: FileCopy.Info] = [:]
+    /// 本该有副本、现在却没有的条目：内容哈希 → 原因
+    private(set) var uncopied: [String: FileCopy.Refusal] = [:]
     private let blobs: URL
     private var db: OpaquePointer?
     /// 刚删除、还能撤销的条目
@@ -21,6 +27,8 @@ final class Store {
         blobs = dir.appendingPathComponent("blobs")
         // 剪贴板内容比较私密，目录只允许本人读
         try FileManager.default.createDirectory(at: blobs, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        files = dir.appendingPathComponent("files")
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         guard sqlite3_open(dir.appendingPathComponent("clips.sqlite").path, &db) == SQLITE_OK else { throw failure() }
         try run("PRAGMA journal_mode=WAL")
@@ -33,6 +41,9 @@ final class Store {
         try run("CREATE UNIQUE INDEX IF NOT EXISTS items_hash ON items(list, hash)")
         try run("CREATE INDEX IF NOT EXISTS items_sort ON items(list, sort DESC)")
         try run("CREATE TABLE IF NOT EXISTS boards(id TEXT PRIMARY KEY, name TEXT NOT NULL, color INTEGER NOT NULL, position INTEGER NOT NULL)")
+        try run("CREATE TABLE IF NOT EXISTS copies(hash TEXT PRIMARY KEY, size INTEGER NOT NULL, stamp INTEGER NOT NULL)")
+        try run("CREATE TABLE IF NOT EXISTS uncopied(hash TEXT PRIMARY KEY, reason INTEGER NOT NULL)")
+        try loadCopies()
     }
 
     deinit { sqlite3_close(db) }
@@ -73,8 +84,11 @@ final class Store {
         try run(touchDate ? "UPDATE items SET sort=?1, date=?1 WHERE id=?2" : "UPDATE items SET sort=?1 WHERE id=?2", [now, id])
     }
 
+    /// 只记“刚用过”，不动顺序
+    func touch(_ id: Int64) throws { try run("UPDATE items SET date=? WHERE id=?", [Date().timeIntervalSince1970, id]) }
+
     func items(in list: String, kind: Kind? = nil, matching query: String = "") throws -> [Item] {
-        var sql = "SELECT id,list,kind,title,substr(text,1,1500),app_id,app_name,date,sort,hash,blob,width,height,count FROM items WHERE list=?"
+        var sql = "SELECT id,list,kind,title,CASE kind WHEN 'file' THEN text ELSE substr(text,1,1500) END,app_id,app_name,date,sort,hash,blob,width,height,count FROM items WHERE list=?"
         var args: [Any] = [list]
         if let kind { sql += " AND kind=?"; args.append(kind.rawValue) }
         // 空格分开的每个词都要出现
@@ -178,6 +192,97 @@ final class Store {
         try collectGarbage()
     }
 
+    // MARK: 文件副本
+
+    /// 每个文件现在能用的位置：原文件还在就用原文件，不在了用副本，都没有是 nil
+    func locations(of item: Item) -> [(path: String, usable: String?)] {
+        guard item.kind == .file else { return [] }
+        let fm = FileManager.default, paths = item.paths
+        let slots = copies[item.hash] == nil ? [:] : Dictionary(paths.sorted().enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        return paths.map { path in
+            if fm.fileExists(atPath: path) { return (path, path) }
+            guard let slot = slots[path] else { return (path, nil) }
+            let copy = files.appendingPathComponent("\(item.hash)/\(slot)/\((path as NSString).lastPathComponent)").path
+            return (path, fm.fileExists(atPath: copy) ? copy : nil)
+        }
+    }
+
+    /// 一条文件记录属于哪些后缀。普通文件夹不看名字，统一算“文件夹”
+    func suffixes(of item: Item) -> Set<String> {
+        Set(locations(of: item).map { path, usable in
+            let ext = (path as NSString).pathExtension.uppercased()
+            var folder: ObjCBool = false
+            if let usable, FileManager.default.fileExists(atPath: usable, isDirectory: &folder), folder.boolValue,
+               ext.isEmpty || (try? URL(fileURLWithPath: usable).resourceValues(forKeys: [.isPackageKey]).isPackage) != true { return "文件夹" }
+            return ext.isEmpty || ext.count > 10 || ext.contains(where: \.isWhitespace) ? "无后缀" : ext
+        })
+    }
+
+    var copiesSize: Int64 { copies.values.reduce(0) { $0 + $1.size } }
+
+    /// 后台存副本时先写到这里，写完再改名，中途退出也不会留下半份
+    func newCopyFolder() -> URL { files.appendingPathComponent(".new-" + UUID().uuidString) }
+
+    /// 副本写好了，正式收下。存的过程中记录已被删掉的话就不要了
+    func keepCopy(_ hash: String, _ info: FileCopy.Info, from folder: URL) throws {
+        guard try !ids("SELECT id FROM items WHERE hash=? LIMIT 1", [hash]).isEmpty else { return FileCopy.discard(folder) }
+        try dropCopy(hash)
+        try FileManager.default.moveItem(at: folder, to: files.appendingPathComponent(hash))
+        try run("INSERT OR REPLACE INTO copies(hash,size,stamp) VALUES(?,?,?)", [hash, info.size, info.stamp])
+        copies[hash] = info
+        try forgetRefusal(hash)
+    }
+
+    /// 没存成，或者存过又清掉：旧副本一起删，记下原因给卡片显示
+    func refuseCopy(_ hash: String, _ why: FileCopy.Refusal) throws {
+        try dropCopy(hash)
+        guard try !ids("SELECT id FROM items WHERE hash=? LIMIT 1", [hash]).isEmpty else { return }
+        try run("INSERT OR REPLACE INTO uncopied(hash,reason) VALUES(?,?)", [hash, why.rawValue])
+        uncopied[hash] = why
+    }
+
+    private func forgetRefusal(_ hash: String) throws {
+        guard uncopied[hash] != nil else { return }
+        try run("DELETE FROM uncopied WHERE hash=?", [hash])
+        uncopied[hash] = nil
+    }
+
+    func dropCopy(_ hash: String) throws {
+        guard copies[hash] != nil else { return }
+        try run("DELETE FROM copies WHERE hash=?", [hash])
+        copies[hash] = nil
+        FileCopy.discard(files.appendingPathComponent(hash))
+    }
+
+    /// 超过上限时该清掉哪些：先清最久没用的，不管在不在分类里（分类只是筛选，和历史共用一份）。记录本身留着
+    func copiesOver(_ limit: Int64) throws -> [String] {
+        var left = copiesSize
+        guard left > limit else { return [] }
+        var used: [String: Double] = [:], out: [String] = []
+        try run("SELECT hash, MAX(date) FROM items WHERE kind='file' GROUP BY hash") { used[Self.string($0, 0)] = sqlite3_column_double($0, 1) }
+        for hash in copies.keys.sorted(by: { (used[$0] ?? 0, $0) < (used[$1] ?? 0, $1) }) where left > limit {
+            left -= copies[hash]!.size; out.append(hash)
+        }
+        return out
+    }
+
+    @discardableResult func trimCopies(_ limit: Int64) throws -> Int {
+        let old = try copiesOver(limit)
+        for hash in old { try refuseCopy(hash, .evicted) }
+        return old.count
+    }
+
+    /// 启动时读出有哪些副本，顺便清掉上次没写完、没删完的
+    private func loadCopies() throws {
+        try run("SELECT hash,size,stamp FROM copies") { copies[Self.string($0, 0)] = .init(size: sqlite3_column_int64($0, 1), stamp: sqlite3_column_int64($0, 2)) }
+        try run("SELECT hash,reason FROM uncopied") { uncopied[Self.string($0, 0)] = .init(rawValue: Int(sqlite3_column_int64($0, 1))) }
+        let names = Set(try FileManager.default.contentsOfDirectory(atPath: files.path))
+        for hash in Set(copies.keys).subtracting(names) { try dropCopy(hash) }
+        for name in names where copies[name] == nil && (name.hasPrefix(".new-") || name.hasPrefix(".trash-") || name.count == 64) {
+            FileCopy.discard(files.appendingPathComponent(name))
+        }
+    }
+
     // MARK: 原始数据
 
     func types(of item: Item) -> [String: Data] {
@@ -204,11 +309,17 @@ final class Store {
         for name in try FileManager.default.contentsOfDirectory(atPath: blobs.path) where !used.contains(name) {
             try FileManager.default.removeItem(at: blobs.appendingPathComponent(name))
         }
+        guard !copies.isEmpty || !uncopied.isEmpty else { return }
+        var alive = Set(trash.joined().map(\.hash))
+        try run("SELECT DISTINCT hash FROM items WHERE kind='file'") { alive.insert(Self.string($0, 0)) }
+        for hash in Set(copies.keys).subtracting(alive) { try dropCopy(hash) }
+        for hash in Set(uncopied.keys).subtracting(alive) { try forgetRefusal(hash) }
     }
 
     var diskUsage: Int {
-        let files = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey])
-        return (files?.allObjects as? [URL] ?? []).reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+        // 副本可能有成千上万个文件，用记下来的大小，不去翻目录
+        [dir, blobs].flatMap { (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: [.fileSizeKey])) ?? [] }
+            .reduce(Int(copiesSize)) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
     }
 
     // MARK: SQLite

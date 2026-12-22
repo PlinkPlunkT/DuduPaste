@@ -15,7 +15,7 @@ struct PreviewView: View {
                 HStack {
                     Text(item.title.isEmpty ? item.kind.name : item.title).fontWeight(.semibold).lineLimit(1)
                     Spacer()
-                    Text([item.appName, item.date.formatted(.dateTime.year().month().day().hour().minute().locale(Locale(identifier: "zh_CN")))].filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(.secondary)
+                    Text([item.appName, item.date.formatted(.dateTime.year().month().day().hour().minute().locale(Locale(identifier: "zh_CN")))].filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(Color.note)
                 }
                 .font(.system(size: 12.5)).padding(.horizontal, 14).frame(height: 38)
                 if item.kind == .image {

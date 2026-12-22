@@ -103,12 +103,12 @@ enum Capture {
         return NSColor(srgbRed: rgb[0] / 255, green: rgb[1] / 255, blue: rgb[2] / 255, alpha: min(1, m.4.flatMap { Double($0) } ?? 1))
     }
 
-    /// 放回剪贴板。item.text 必须是全文。
+    /// 放回剪贴板。item.text 必须是全文；files 是文件现在能用的位置（原文件或副本）
     @discardableResult
-    static func write(_ item: Item, types: [String: Data], plain: Bool, to pb: NSPasteboard) -> Bool {
+    static func write(_ item: Item, types: [String: Data], files: [String] = [], plain: Bool, to pb: NSPasteboard) -> Bool {
         pb.clearContents()
         if item.kind == .file {
-            let urls = item.paths.filter { FileManager.default.fileExists(atPath: $0) }.map { NSURL(fileURLWithPath: $0) }
+            let urls = files.map { NSURL(fileURLWithPath: $0) }
             guard plain || !urls.isEmpty else { return false }
             let ok = plain ? pb.setString(item.text, forType: .string) : pb.writeObjects(urls)
             pb.addTypes([own], owner: nil); pb.setData(Data(), forType: own)

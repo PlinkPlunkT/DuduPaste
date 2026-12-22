@@ -33,7 +33,11 @@ import AppKit
             let date = Date(), clip = raw
             Task { [shelf] in
                 guard let done = await Task.detached(operation: { Capture.finish(clip) }).value else { return }
-                shelf.attempt { try shelf.store.add(done, date: date); try shelf.store.prune(shelf.prefs.limits) }
+                shelf.attempt {
+                    let id = try shelf.store.add(done, date: date)
+                    try shelf.store.prune(shelf.prefs.limits)
+                    shelf.keepFiles(id)
+                }
                 shelf.recorded()
             }
         }

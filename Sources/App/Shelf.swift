@@ -11,6 +11,13 @@ import SwiftUI
     @Published private(set) var boards: [Board] = []
     @Published private(set) var tab = Store.history
     @Published private(set) var filter: Kind?
+    /// 只看文件时的二级分类：当前列表里有哪些后缀、各多少条。不看文件时是空的
+    @Published private(set) var suffixes: [Suffix] = []
+    @Published private(set) var suffix: String?
+    /// 副本存好或清掉后加一，让卡片重画
+    @Published private(set) var copiesChanged = 0
+    private var copying: Task<Void, Never>?
+    struct Suffix: Equatable, Identifiable { let id: String, count: Int }
     @Published var query = "" { didSet { if query != oldValue { reload(); selectFirst() } } }
     @Published var selection: Int64?
     @Published var previewing = false
@@ -45,11 +52,24 @@ import SwiftUI
             boards = try store.boards()
             if tab != Store.history, board == nil { tab = Store.history }
             let old = items.firstIndex { $0.id == selection }
-            let fresh = try store.items(in: tab, kind: filter, matching: query)
+            let fresh = try filter == .file ? filesBySuffix() : store.items(in: tab, kind: filter, matching: query)
+            if filter != .file, !suffixes.isEmpty || suffix != nil { suffixes = []; suffix = nil }
             if fresh != items { items = fresh }
             // 选中的被删掉时，选它后面那张
             if selected == nil { selection = items.isEmpty ? nil : items[min(old ?? 0, items.count - 1)].id }
         }
+    }
+
+    /// 按后缀统计当前列表里的文件，再按选中的后缀和搜索词筛。统计不受搜索影响，免得打字时选项跳来跳去
+    private func filesBySuffix() throws -> [Item] {
+        let all = try store.items(in: tab, kind: .file)
+        let owned = Dictionary(uniqueKeysWithValues: all.map { ($0.id, store.suffixes(of: $0)) })
+        let counts = owned.values.joined().reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
+        let fresh = counts.map { Suffix(id: $0.key, count: $0.value) }.sorted { ($1.count, $0.id) < ($0.count, $1.id) }
+        if fresh != suffixes { suffixes = fresh }
+        if let s = suffix, counts[s] == nil { suffix = nil }
+        let found = query.isEmpty ? all : try store.items(in: tab, kind: .file, matching: query)
+        return suffix.map { s in found.filter { owned[$0.id]?.contains(s) == true } } ?? found
     }
 
     private func selectFirst() { selection = items.first?.id; jumpToStart += 1 }
@@ -57,7 +77,7 @@ import SwiftUI
     /// 每次呼出都回到历史的最新一条
     func prepareToShow() {
         now = Date(); previewing = false; renaming = nil
-        tab = Store.history; filter = nil
+        tab = Store.history; filter = nil; suffix = nil
         if query.isEmpty { reload(); selectFirst() } else { query = "" }
     }
 
@@ -73,7 +93,8 @@ import SwiftUI
         reload(); selectFirst()
     }
 
-    func show(filter kind: Kind?) { filter = filter == kind ? nil : kind; reload(); selectFirst() }
+    func show(filter kind: Kind?) { filter = filter == kind ? nil : kind; suffix = nil; previewing = false; reload(); selectFirst() }
+    func show(suffix s: String?) { suffix = suffix == s ? nil : s; previewing = false; reload(); selectFirst() }
 
     func stepTab(_ d: Int) {
         let all = [Store.history] + boards.map(\.id)
@@ -91,16 +112,17 @@ import SwiftUI
     /// 写回剪贴板；成功返回 true
     private func load(_ id: Int64, plain: Bool) -> Bool {
         guard let item = attempt({ try store.item(id) }) ?? nil else { return false }
-        guard Capture.write(item, types: store.types(of: item), plain: plain, to: pasteboard) else {
+        guard Capture.write(item, types: store.types(of: item), files: store.locations(of: item).compactMap(\.usable), plain: plain, to: pasteboard) else {
             toast(item.kind == .file ? "文件已删除或移走，没法粘贴了" : "写入剪贴板失败"); return false
         }
         if item.list == Store.history { attempt { try store.moveToFront(id, touchDate: true) } }
+        else if item.kind == .file { attempt { try store.touch(id) } }          // 分类里常用的文件，副本不会被当成最老的清掉
         return true
     }
 
     func paste(_ id: Int64, plain: Bool? = nil) {
         guard load(id, plain: plain ?? prefs.plainText) else { return }
-        let missing = items.first { $0.id == id }?.missing.count ?? 0
+        let missing = items.first { $0.id == id }.map { store.locations(of: $0).filter { $0.usable == nil }.count } ?? 0
         close(); pasteIntoFrontApp()
         if missing > 0 { toast("有 \(missing) 个文件已删除或移走，只粘贴了剩下的") }
     }
@@ -118,8 +140,54 @@ import SwiftUI
 
     func pin(_ id: Int64, to board: Board) {
         attempt { try store.pin(id, to: board.id); toast("已加入“\(board.name)”") }
+        keepFiles(id); reload()
+    }
+
+    /// 一键清理：历史记录和存下来的文件都删掉，分类里的留着
+    func clearHistory() {
+        previewing = false
+        guard attempt({ try store.clearHistory() }) != nil else { return }
+        toast("历史记录已清空"); reload()
+    }
+    var historyCount: Int { attempt { try store.count(in: Store.history) } ?? 0 }
+
+    // MARK: 文件副本
+
+    /// 按设置给文件存一份副本。在后台排队做，一次一个
+    func keepFiles(_ id: Int64) {
+        guard prefs.storeFiles, let item = attempt({ try store.item(id) }) ?? nil, item.kind == .file else { return }
+        let previous = copying, paths = item.paths.sorted(), hash = item.hash
+        copying = Task { [weak self] in
+            await previous?.value
+            guard let self, prefs.storeFiles else { return }
+            let limit = prefs.fileLimit
+            let folder = store.newCopyFolder(), known = store.copies[hash], dataDir = store.dir.path
+            let result = await Task.detached(priority: .utility) { FileCopy.save(paths, to: folder, limit: limit, known: known, dataDir: dataDir) }.value
+            attempt {
+                switch result {
+                case .saved(let info): try self.store.keepCopy(hash, info, from: folder); try self.store.trimCopies(self.prefs.fileLimit)
+                case .refused(let why):
+                    try self.store.refuseCopy(hash, why)
+                    let these = paths.count == 1 ? "此文件" : "这 \(paths.count) 个文件"
+                    switch why {
+                    case .tooBig: self.toast("\(these)超出设定上限，DuduPaste 不保存此副本！")
+                    case .unreadable, .evicted: self.toast("\(these)读取不到或存不下，DuduPaste 不保存此副本！")
+                    }
+                case .same, .gone: return
+                }
+                self.copiesChanged += 1
+            }
+        }
+    }
+
+    /// 条目和副本都按设置的上限清一遍
+    func prune() {
+        attempt { try store.prune(prefs.limits); if try store.trimCopies(prefs.fileLimit) > 0 { copiesChanged += 1 } }
         reload()
     }
+
+    /// 只删副本，记录留着
+    func clearCopies() { attempt { try store.trimCopies(0) }; copiesChanged += 1; reload() }
 
     // MARK: 分类
 

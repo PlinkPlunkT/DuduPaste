@@ -8,6 +8,13 @@ enum KeepUnit: String, CaseIterable, Identifiable {
     var seconds: Double { switch self { case .hour: 3600; case .day: 86400; case .week: 7 * 86400; case .month: 30 * 86400 } }
 }
 
+enum SizeUnit: String, CaseIterable, Identifiable {
+    case mb, gb
+    var id: String { rawValue }
+    var name: String { rawValue.uppercased() }
+    func bytes(_ n: Int) -> Int64 { Int64(min(Double(max(0, n)) * (self == .mb ? 1e6 : 1e9), 1e18)) }
+}
+
 struct Shortcut: Equatable {
     var code: UInt32, modifiers: UInt32      // Carbon 的键码和修饰键
     var label: String
@@ -57,6 +64,10 @@ enum Access {
     @Published var keepUnit: KeepUnit { didSet { store.set(keepUnit.rawValue, forKey: "keepUnit") } }
     @Published var autoPaste: Bool { didSet { store.set(autoPaste, forKey: "autoPaste") } }
     @Published var plainText: Bool { didSet { store.set(plainText, forKey: "plainText") } }
+    /// 复制文件时另存一份副本，还是只记原位置
+    @Published var storeFiles: Bool { didSet { store.set(storeFiles, forKey: "storeFiles") } }
+    @Published var fileLimitValue: Int { didSet { store.set(fileLimitValue, forKey: "fileLimitValue") } }
+    @Published var fileLimitUnit: SizeUnit { didSet { store.set(fileLimitUnit.rawValue, forKey: "fileLimitUnit") } }
     @Published var excluded: [String] { didSet { store.set(excluded, forKey: "excluded") } }
     @Published var shortcut: Shortcut {
         didSet { store.set(["code": Int(shortcut.code), "modifiers": Int(shortcut.modifiers), "label": shortcut.label], forKey: "shortcut") }
@@ -68,18 +79,22 @@ enum Access {
 
     init(_ store: UserDefaults) {
         self.store = store
-        store.register(defaults: ["maxCount": 500, "keepValue": 30, "keepUnit": "day", "autoPaste": true, "excluded": Self.defaultExcluded])
+        store.register(defaults: ["maxCount": 500, "keepValue": 30, "keepUnit": "day", "autoPaste": true, "fileLimitValue": 2, "fileLimitUnit": "gb", "excluded": Self.defaultExcluded])
         maxCount = store.integer(forKey: "maxCount")
         keepValue = store.integer(forKey: "keepValue")
         keepUnit = KeepUnit(rawValue: store.string(forKey: "keepUnit") ?? "") ?? .day
         autoPaste = store.bool(forKey: "autoPaste")
         plainText = store.bool(forKey: "plainText")
+        storeFiles = store.bool(forKey: "storeFiles")
+        fileLimitValue = store.integer(forKey: "fileLimitValue")
+        fileLimitUnit = SizeUnit(rawValue: store.string(forKey: "fileLimitUnit") ?? "") ?? .gb
         excluded = store.stringArray(forKey: "excluded") ?? []
         if let s = store.dictionary(forKey: "shortcut"), let c = s["code"] as? Int, let m = s["modifiers"] as? Int, let l = s["label"] as? String {
             shortcut = Shortcut(code: UInt32(c), modifiers: UInt32(m), label: l)
         } else { shortcut = .standard }
     }
 
+    var fileLimit: Int64 { fileLimitUnit.bytes(fileLimitValue) }
     var limits: Limits { Limits(count: maxCount, seconds: Double(keepValue) * keepUnit.seconds) }
 }
 

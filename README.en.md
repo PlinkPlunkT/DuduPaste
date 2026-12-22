@@ -7,7 +7,9 @@ A clipboard history tool for macOS. Press ⇧⌘V and a shelf slides up from the
 > The interface is currently in Simplified Chinese only.
 
 - Keeps text, links, images, files and colors. Copying the same thing again moves it to the front instead of adding a duplicate
-- Files are stored as paths, never copied
+- Files are stored as paths by default. Optionally keep a copy of each file, up to a total size you set; the least recently used copies are removed first. A file larger than the limit is not copied, and you are told so
+- Filter by type, and by file extension when viewing files
+- Clear the whole history from the top-right corner; pinboards are kept
 - Pinboards for things you use often; they never expire
 - Configurable history size and age
 - Type to search, Space to preview, Return to paste, ⌘1–9 to paste directly

@@ -35,8 +35,8 @@ import SwiftUI
         shelf.openEditor = { [unowned self] in showEditor($0, list: $1) }
         shelf.toast = { [unowned self] in toast($0) }
         watcher = Watcher(shelf)
-        prune()
-        hourly = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.prune() } }
+        shelf.prune()
+        hourly = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.shelf.prune() } }
 
         hotKey.action = { [unowned self] in panel.toggle() }
         NSApp.mainMenu = mainMenu()
@@ -49,8 +49,6 @@ import SwiftUI
 
     /// 从启动台或聚焦再次打开时，直接呼出
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { panel?.show(); return false }
-
-    private func prune() { shelf.attempt { try shelf.store.prune(prefs.limits) }; shelf.reload() }
 
     // MARK: 粘贴
 
@@ -110,9 +108,24 @@ import SwiftUI
     // MARK: 窗口
 
     private func window(_ title: String, _ view: some View, resizable: Bool = false) -> NSWindow {
-        let w = NSWindow(contentViewController: NSHostingController(rootView: view))
+        let w = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+        if resizable { w.styleMask.insert(.resizable) }
         w.title = title
-        w.styleMask = resizable ? [.titled, .closable, .resizable] : [.titled, .closable]
+        // 毛玻璃铺满整个窗口，包括标题栏；内容只放在标题栏下面，滚动时不会和标题叠在一起
+        w.titlebarAppearsTransparent = true; w.isOpaque = false; w.backgroundColor = .clear
+        let host = NSHostingView(rootView: view), body = NSView()
+        host.translatesAutoresizingMaskIntoConstraints = false
+        body.addSubview(host)
+        w.contentView = frosted(body, radius: 0)
+        NSLayoutConstraint.activate([
+            host.topAnchor.constraint(equalTo: (w.contentLayoutGuide as! NSLayoutGuide).topAnchor), host.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+            host.leadingAnchor.constraint(equalTo: body.leadingAnchor), host.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+        ])
+        // 接鼠标时系统默认用带白底槽的滚动条，在玻璃上很突兀
+        func overlay(_ v: NSView) { (v as? NSScrollView)?.scrollerStyle = .overlay; v.subviews.forEach(overlay) }
+        DispatchQueue.main.async { overlay(host) }
+        let fit = host.fittingSize
+        w.setContentSize(NSSize(width: fit.width, height: fit.height + w.frame.height - w.contentLayoutRect.height))
         w.isReleasedWhenClosed = false
         w.collectionBehavior = .moveToActiveSpace
         w.delegate = self
@@ -172,10 +185,15 @@ import SwiftUI
         p.isReleasedWhenClosed = false
         p.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3); p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.screens[0]
-        p.setFrame(NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.minY + (panel?.isOpen == true ? ShelfView.height + 20 : 110), width: size.width, height: size.height), display: true)
+        p.setFrame(NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.minY + (panel?.isOpen == true ? panel.height + 20 : 110), width: size.width, height: size.height), display: true)
         p.orderFront(nil)
         toastPanel = p; toastID += 1
         let id = toastID
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in if self?.toastID == id { self?.toastPanel?.orderOut(nil) } }
+        // 停 2 秒，再淡出
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.35; p.animator().alphaValue = 0 } completionHandler: { [weak self] in
+                MainActor.assumeIsolated { p.orderOut(nil); if self?.toastID == id { self?.toastPanel = nil } }
+            }
+        }
     }
 }

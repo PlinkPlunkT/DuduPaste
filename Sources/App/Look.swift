@@ -10,6 +10,15 @@ enum Palette {
     static func color(_ i: Int) -> Color { colors[((i % colors.count) + colors.count) % colors.count] }
 }
 
+extension Color {
+    /// 说明文字、时间、数量。系统的次要文字色在花背景的玻璃上对比度不到 4.5:1，所以自己定，“增强对比度”时再深一档
+    static let note = Color(nsColor: NSColor(name: nil) { look in
+        let strong = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        let dark = look.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return NSColor(white: dark ? 1 : 0, alpha: strong ? 0.88 : dark ? 0.75 : 0.68)
+    })
+}
+
 /// 来源 app 的图标和主色，按 bundle id 缓存
 @MainActor enum Apps {
     typealias Look = (icon: NSImage, color: Color, text: Color)
@@ -31,7 +40,7 @@ enum Palette {
         NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? id
     }
 
-    /// 图标里占比最大的鲜艳颜色，和上面文字的颜色。黄色这类亮色配黑字，其余压暗到白字能看清
+    /// 图标里占比最大的鲜艳颜色，和上面文字的颜色。黄色这类亮色配黑字，其余压暗到白色小字的对比度有 4.5:1
     private static func dominant(_ icon: NSImage) -> (Color, Color) {
         let n = 32
         var px = [UInt8](repeating: 0, count: n * n * 4)
@@ -56,7 +65,7 @@ enum Palette {
             return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
         }
         let dark = luminance() > 0.5
-        if !dark { while luminance() > 0.28 { c = c.map { $0 * 0.95 } } }
+        if !dark { while luminance() > 0.18 { c = c.map { $0 * 0.97 } } }
         return (Color(.sRGB, red: c[0], green: c[1], blue: c[2]), dark ? .black.opacity(0.85) : .white)
     }
 }
@@ -79,6 +88,13 @@ enum Thumbs {
         cache.setObject(out, forKey: key as NSString)
         return out
     }
+}
+
+func fileSize(_ bytes: Int64) -> String {
+    let f = ByteCountFormatter()
+    f.countStyle = .file; f.allowsNonnumericFormatting = false        // 不然 0 会写成英文 Zero
+    f.allowedUnits = [.useKB, .useMB, .useGB, .useTB]                 // 不出现英文 bytes
+    return f.string(fromByteCount: bytes)
 }
 
 func ago(_ date: Date, from now: Date) -> String {

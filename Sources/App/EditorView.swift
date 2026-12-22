@@ -31,7 +31,7 @@ struct EditorView: View {
             HStack {
                 if item == nil {
                     Picker("放进", selection: $list) { ForEach(shelf.boards) { Text($0.name).tag($0.id) } }.fixedSize()
-                    if shelf.boards.isEmpty { Text("请先在呼出条里新建一个分类").foregroundStyle(.secondary) }
+                    if shelf.boards.isEmpty { Text("请先在呼出条里新建一个分类").foregroundStyle(Color.note) }
                 }
                 Spacer()
                 Button("取消", action: done).keyboardShortcut(.cancelAction)

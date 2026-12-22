@@ -17,7 +17,7 @@ private final class KeyPanel: NSPanel {
     }
 }
 
-/// 一块浮着的玻璃，内容放在上面。macOS 26 起用系统的液态玻璃：通透度跟随系统设置，系统升级后样式也跟着变；更早的系统用毛玻璃
+/// 浮在别的 app 上面的一块玻璃（呼出条、预览、提示）。macOS 26 起用系统的液态玻璃：通透度跟随系统设置，系统升级后样式也跟着变；更早的系统用毛玻璃
 @MainActor func glass(_ content: NSView, radius: CGFloat) -> NSView {
     content.autoresizingMask = [.width, .height]
     if #available(macOS 26, *), !OldSystem.forced {
@@ -25,14 +25,23 @@ private final class KeyPanel: NSPanel {
         g.style = .regular; g.cornerRadius = radius; g.contentView = content
         return g
     }
+    return frosted(content, radius: radius)
+}
+
+/// 普通毛玻璃：旧系统上代替液态玻璃；设置这类满是文字的窗口也用它，因为液态玻璃会被背景染得太艳，字不好认
+@MainActor func frosted(_ content: NSView, radius: CGFloat) -> NSView {
+    content.autoresizingMask = [.width, .height]
     let v = NSVisualEffectView()
-    v.material = .popover; v.blendingMode = .behindWindow; v.state = .active
+    // 窗口不在最前面时跟着系统变淡；呼出条从不激活，要一直保持
+    v.material = .popover; v.blendingMode = .behindWindow; v.state = radius > 0 ? .active : .followsWindowActiveState
     v.wantsLayer = true; v.layer?.cornerRadius = radius; v.layer?.cornerCurve = .continuous; v.layer?.masksToBounds = true
-    v.layer?.borderWidth = 1; v.layer?.borderColor = NSColor.gray.withAlphaComponent(0.35).cgColor
+    // 圆角为 0 是铺满整个窗口的，窗口自己有边
+    v.layer?.borderWidth = radius > 0 ? 1 : 0; v.layer?.borderColor = NSColor.gray.withAlphaComponent(0.35).cgColor
     for sub in [TintView(), content] { sub.frame = v.bounds; sub.autoresizingMask = [.width, .height]; v.addSubview(sub) }
     return v
 }
 
+/// 垫一层窗口底色，背景再花，文字的对比度也够
 private final class TintView: NSView {
     override func draw(_ r: NSRect) { NSColor.windowBackgroundColor.withAlphaComponent(0.72).setFill(); bounds.fill() }
 }
@@ -49,6 +58,10 @@ private final class TintView: NSView {
     private var axis: Axis?                       // 触控板一次滑动锁定一个方向
     private var wheelTarget: CGFloat?, wheelStamp = Date.distantPast
     private let inset: CGFloat = 8
+    /// 只看文件时多一行后缀，呼出条跟着变高
+    var height: CGFloat { ShelfView.height + (shelf.suffixes.isEmpty ? 0 : ShelfView.suffixRow) }
+    private var shown: NSRect { NSRect(x: inset, y: inset, width: panel.frame.width - inset * 2, height: height) }
+    private var heightLink: AnyCancellable?
 
     init(_ shelf: Shelf) {
         self.shelf = shelf
@@ -76,6 +89,12 @@ private final class TintView: NSView {
         preview.hasShadow = true
         previewLink = shelf.$selection.combineLatest(shelf.$previewing).receive(on: DispatchQueue.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.updatePreview() } }
+        heightLink = shelf.$suffixes.map(\.isEmpty).removeDuplicates().dropFirst().receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated {
+                guard let self, self.isOpen else { return }
+                self.animate(0.18, .easeOut) { self.slider.animator().frame = self.shown }
+                self.updatePreview()
+            } }
     }
 
     func toggle() { isOpen ? hide() : show() }
@@ -86,8 +105,8 @@ private final class TintView: NSView {
         shelf.prepareToShow()
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main ?? NSScreen.screens[0]
         // 窗口固定在屏幕底部，只滑动里面的内容；直接移动窗口的话，下方接了显示器时会滑过去穿帮
-        panel.setFrame(NSRect(x: screen.frame.minX, y: screen.frame.minY, width: screen.frame.width, height: ShelfView.height + inset), display: false)
-        let shown = NSRect(x: inset, y: inset, width: screen.frame.width - inset * 2, height: ShelfView.height)
+        panel.setFrame(NSRect(x: screen.frame.minX, y: screen.frame.minY, width: screen.frame.width, height: ShelfView.height + ShelfView.suffixRow + inset), display: false)
+        let shown = shown
         slider.frame = shown.offsetBy(dx: 0, dy: -shown.maxY)
         panel.makeKeyAndOrderFront(nil)
         focusSearch()
@@ -224,7 +243,7 @@ private final class TintView: NSView {
 
     private func updatePreview() {
         guard isOpen, shelf.previewing, let item = shelf.selected else { preview.orderOut(nil); return }
-        let screen = panel.frame
+        let screen = NSRect(x: panel.frame.minX, y: panel.frame.minY, width: panel.frame.width, height: inset + height)      // 呼出条占的地方
         let size = PreviewView.size(for: item, max: NSSize(width: min(900, screen.width - 40), height: (panel.screen?.visibleFrame.height ?? 900) - screen.height - 30))
         let origin = NSPoint(x: screen.midX - size.width / 2, y: screen.maxY + 10)
         preview.setFrame(NSRect(origin: origin, size: size), display: true)

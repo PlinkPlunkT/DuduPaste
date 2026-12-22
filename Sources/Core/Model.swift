@@ -41,7 +41,7 @@ struct Item: Identifiable, Equatable {
     var list: String                 // "history" 或分类 id
     var kind: Kind
     var title: String
-    var text: String                 // 列表里只取前面一段，fullText 才是全文
+    var text: String                 // 列表里的长文字只取前面一段，Store.item() 才是全文
     var appID: String, appName: String
     var date: Date
     var sort: Double
@@ -49,8 +49,6 @@ struct Item: Identifiable, Equatable {
     var width: Int, height: Int, count: Int
 
     var paths: [String] { text.split(separator: "\n").map(String.init) }
-    /// 文件只记原位置，不存副本。这些是已经删除或移走的
-    var missing: [String] { kind == .file ? paths.filter { !FileManager.default.fileExists(atPath: $0) } : [] }
 }
 
 struct Board: Identifiable, Equatable {

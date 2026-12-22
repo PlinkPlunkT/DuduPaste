@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct ShelfView: View {
     static let height: CGFloat = 334
     static let radius: CGFloat = 28
+    static let suffixRow: CGFloat = 36
     @ObservedObject var shelf: Shelf
     @ObservedObject var prefs: Prefs
 
@@ -16,6 +17,7 @@ struct ShelfView: View {
             }
             .padding(.horizontal, 20)
             .frame(height: 60)
+            if !shelf.suffixes.isEmpty { suffixes }
             if shelf.items.isEmpty { empty } else { cards }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -40,6 +42,18 @@ struct ShelfView: View {
                 .buttonStyle(.plain).help("只看\(kind.name)").accessibilityLabel("只看\(kind.name)").accessibilityAddTraits(on ? .isSelected : [])
             }
         }
+    }
+
+    /// 只看文件时的二级分类
+    private var suffixes: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                SuffixChip(name: "全部", count: nil, on: shelf.suffix == nil) { shelf.show(suffix: nil) }
+                ForEach(shelf.suffixes) { s in SuffixChip(name: s.id, count: s.count, on: shelf.suffix == s.id) { shelf.show(suffix: s.id) } }
+            }
+            .padding(.horizontal, 20)
+        }
+        .frame(height: Self.suffixRow, alignment: .top)
     }
 
     private var tabs: some View {
@@ -71,7 +85,9 @@ struct ShelfView: View {
     private var actions: some View {
         HStack(spacing: 6) {
             if prefs.paused {
-                Button { prefs.paused = false } label: { Label("已暂停记录", systemImage: "pause.circle.fill").font(.system(size: 12)).foregroundStyle(.orange) }
+                Button { prefs.paused = false } label: {
+                    Label { Text("已暂停记录") } icon: { Image(systemName: "pause.circle.fill").foregroundStyle(.orange) }.font(.system(size: 12)).contentShape(Rectangle())
+                }
                     .buttonStyle(.plain).help("点一下继续记录")
             }
             if let board = shelf.board {
@@ -81,6 +97,13 @@ struct ShelfView: View {
                 }
                 .buttonStyle(.plain).help("手动写一条常用内容 (⌘N)")
             }
+            // 展开一层算确认，免得误点
+            Menu {
+                let n = shelf.historyCount
+                Button("清空全部历史（\(n) 条），不能恢复", role: .destructive) { shelf.clearHistory() }.disabled(n == 0)
+                Text(shelf.store.copies.isEmpty ? "分类里的常用内容会保留" : "存下来的文件副本一起删除，分类里的会保留")
+            } label: { Image(systemName: "trash").font(.system(size: 14)).frame(width: 30, height: 30).contentShape(Rectangle()) }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("一键清理历史记录").accessibilityLabel("一键清理历史记录")
             Menu {
                 Button(prefs.paused ? "继续记录" : "暂停记录") { prefs.paused.toggle() }
                 Button("新建常用内容…") { shelf.openEditor(nil, shelf.board?.id ?? shelf.boards.first?.id ?? "") }
@@ -131,17 +154,17 @@ struct ShelfView: View {
     private var empty: some View {
         VStack(spacing: 8) {
             if !shelf.query.isEmpty || shelf.filter != nil {
-                Image(systemName: "magnifyingglass").font(.system(size: 28, weight: .light)).foregroundStyle(.secondary)
+                Image(systemName: "magnifyingglass").font(.system(size: 28, weight: .light)).foregroundStyle(Color.note)
                 Text("没有找到\(shelf.filter?.name ?? "内容")").font(.system(size: 14, weight: .medium))
             } else if let board = shelf.board {
-                Image(systemName: "tray").font(.system(size: 28, weight: .light)).foregroundStyle(.secondary)
+                Image(systemName: "tray").font(.system(size: 28, weight: .light)).foregroundStyle(Color.note)
                 Text("“\(board.name)”里还没有内容").font(.system(size: 14, weight: .medium))
-                Text("把卡片拖到上面的分类名上，或右键卡片选“加入分类”。放进来的内容不会过期。").font(.system(size: 12.5)).foregroundStyle(.secondary)
+                Text("把卡片拖到上面的分类名上，或右键卡片选“加入分类”。放进来的内容不会过期。").font(.system(size: 12.5)).foregroundStyle(Color.note)
                 Button("新建内容") { shelf.openEditor(nil, board.id) }.padding(.top, 4)
             } else {
-                Image(systemName: "doc.on.clipboard").font(.system(size: 28, weight: .light)).foregroundStyle(.secondary)
+                Image(systemName: "doc.on.clipboard").font(.system(size: 28, weight: .light)).foregroundStyle(Color.note)
                 Text("还没有记录").font(.system(size: 14, weight: .medium))
-                Text("复制任何东西，都会出现在这里。").font(.system(size: 12.5)).foregroundStyle(.secondary)
+                Text("复制任何东西，都会出现在这里。").font(.system(size: 12.5)).foregroundStyle(Color.note)
             }
         }
         .frame(maxWidth: .infinity).frame(height: CardView.side)
@@ -151,7 +174,7 @@ struct ShelfView: View {
     private func provider(_ item: Item) -> NSItemProvider {
         switch item.kind {
         case .file:
-            return item.paths.first.flatMap { NSItemProvider(contentsOf: URL(fileURLWithPath: $0)) } ?? NSItemProvider()
+            return shelf.store.locations(of: item).lazy.compactMap(\.usable).first.flatMap { NSItemProvider(contentsOf: URL(fileURLWithPath: $0)) } ?? NSItemProvider()
         case .image:
             guard let (type, data) = shelf.store.types(of: item).first else { return NSItemProvider() }
             let p = NSItemProvider(item: data as NSData, typeIdentifier: type)
@@ -161,6 +184,23 @@ struct ShelfView: View {
             let full = shelf.attempt { try shelf.store.item(item.id) } ?? nil
             return NSItemProvider(object: (full?.text ?? item.text) as NSString)
         }
+    }
+}
+
+private struct SuffixChip: View {
+    let name: String, count: Int?, on: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(name).font(.system(size: 12, weight: .medium)).foregroundStyle(Color.primary.opacity(on ? 1 : 0.8))
+                if let count { Text("\(count)").font(.system(size: 11)).monospacedDigit().foregroundStyle(Color.note) }
+            }
+            .padding(.horizontal, 10).frame(height: 26)
+            .background(Color.primary.opacity(on ? 0.14 : 0.05), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain).accessibilityLabel(count.map { "\(name)，\($0) 条" } ?? name).accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
@@ -246,7 +286,7 @@ private struct CardMenu: View {
         Button(item.kind == .text || item.kind == .link || item.kind == .color ? "编辑…" : "改标题…") { shelf.openEditor(item, item.list) }
         Button("预览") { shelf.selection = item.id; shelf.previewing = true }
         if item.kind == .link, let url = URL(string: item.text) { Button("打开链接") { shelf.close(); NSWorkspace.shared.open(url) } }
-        if item.kind == .file { Button("在访达中显示") { shelf.close(); NSWorkspace.shared.activateFileViewerSelecting(item.paths.map { URL(fileURLWithPath: $0) }) } }
+        if item.kind == .file { Button("在访达中显示") { shelf.close(); NSWorkspace.shared.activateFileViewerSelecting(shelf.store.locations(of: item).map { URL(fileURLWithPath: $0.usable ?? $0.path) }) } }
         Divider()
         Button("删除", role: .destructive) { shelf.delete(item.id) }
     }
@@ -266,7 +306,7 @@ private struct SearchBox: View {
             SearchField(shelf: shelf) { open = $0 }
                 .frame(width: open ? 180 : 1, height: 20).opacity(open ? 1 : 0.01)
             if open {
-                Button { shelf.query = ""; open = false } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                Button { shelf.query = ""; open = false } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Color.note) }
                     .buttonStyle(.plain).padding(.trailing, 9).accessibilityLabel("清除搜索")
             }
         }

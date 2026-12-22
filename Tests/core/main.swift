@@ -1,6 +1,7 @@
 // 数据层自测：用临时目录和单独的剪贴板，不碰真实数据。./test.sh 运行
 import AppKit
 
+setvbuf(stdout, nil, _IONBF, 0)        // 崩溃时也能看到跑到哪一步
 var failures = 0
 func check(_ ok: Bool, _ what: String, line: Int = #line) {
     print(ok ? "  通过" : "✗ 失败 (第 \(line) 行)", what)
@@ -48,11 +49,12 @@ for f in files { try Data("x".utf8).write(to: f) }
 pb.clearContents(); pb.writeObjects(files as [NSURL])
 item = try store.item(store.add(capture(pb)!))!
 check(item.kind == .file && item.count == 2 && item.paths.last?.hasSuffix("b c.txt") == true, "多个文件")
-Capture.write(item, types: [:], plain: false, to: pb)
+func usable(_ i: Item) -> [String] { store.locations(of: i).compactMap(\.usable) }
+Capture.write(item, types: [:], files: usable(item), plain: false, to: pb)
 check((pb.readObjects(forClasses: [NSURL.self]) as? [URL])?.map(\.lastPathComponent) == files.map(\.lastPathComponent), "文件写回")
 check(capture(pb) == nil, "写回的文件不会再记录")
 for f in files { try FileManager.default.removeItem(at: f) }
-check(!Capture.write(item, types: [:], plain: false, to: pb), "文件已删除时报告失败")
+check(!Capture.write(item, types: [:], files: usable(item), plain: false, to: pb), "文件已删除时报告失败")
 
 print("同一内容只留一条")
 try store.clearHistory()
@@ -71,7 +73,7 @@ check(addAll([picture(image(.png, .red), .png), picture(image(.tiff, .red), .tif
 check(addAll([picture(image(.png, .red), .png), picture(image(.png, .blue), .png)]).count == 2, "不同的图")
 func file(_ s: String) -> Clip { Capture.finish(Clip(kind: .file, text: s, count: 2))! }
 got = addAll([file("/a\n/bin"), file("/bin\n/a")])
-check(got.count == 1 && got[0].blob.isEmpty && got[0].missing == ["/a"], "同一批文件；只记路径，能看出哪个没了")
+check(got.count == 1 && got[0].blob.isEmpty && store.locations(of: got[0]).filter { $0.usable == nil }.map(\.path) == ["/a"], "同一批文件；只记路径，能看出哪个没了")
 
 print("去重、搜索、分类")
 try store.clearHistory(); check(blobCount() == 0, "清空历史时清掉原始数据")
@@ -113,6 +115,95 @@ item = try store.item(item.id)!
 check(item.title == "标题" && item.text == "新内容" && item.blob.isEmpty, "编辑内容")
 store = try Store(dir: dir); check(try store.items(in: "x").first?.text == "新内容", "重新打开后还在")
 try store.deleteBoard("x"); check(try store.boards().map(\.id) == ["y"] && store.count(in: "x") == 0, "删除分类")
+
+print("文件后缀")
+let box = dir.appendingPathComponent("box"), fm = FileManager.default
+try fm.createDirectory(at: box.appendingPathComponent("项目.v2/里面"), withIntermediateDirectories: true)
+func make(_ name: String, _ size: Int = 10, _ byte: UInt8 = 1) -> String {
+    let u = box.appendingPathComponent(name); try! Data(repeating: byte, count: size).write(to: u); return u.path
+}
+func files(_ paths: [String]) -> Clip { Capture.finish(Clip(kind: .file, text: paths.joined(separator: "\n"), count: paths.count))! }
+func suffixes(_ paths: [String]) -> Set<String> { store.suffixes(of: Item(list: "", kind: .file, title: "", text: paths.joined(separator: "\n"), appID: "", appName: "", date: Date(), sort: 0, hash: "", blob: "", width: 0, height: 0, count: 0)) }
+check(suffixes([make("a.pdf"), make("B.PDF")]) == ["PDF"], "不分大小写")
+check(suffixes([make("a.pdf"), make("c.tar.gz"), make("Makefile")]) == ["PDF", "GZ", "无后缀"], "一条里有几种文件，每种都算")
+check(suffixes([box.appendingPathComponent("项目.v2").path, "/System/Applications/Calculator.app"]) == ["文件夹", "APP"], "带点的普通文件夹算文件夹，app 算 APP")
+check(suffixes(["/已经/没了.docx"]) == ["DOCX"], "文件没了也能分")
+
+print("文件副本")
+try store.clearHistory()
+let mb: Int64 = 1_000_000
+@discardableResult func keep(_ id: Int64, limit: Int64) -> FileCopy.Outcome {
+    let i = try! store.item(id)!, to = store.newCopyFolder()
+    let r = FileCopy.save(i.paths.sorted(), to: to, limit: limit, known: store.copies[i.hash], dataDir: store.dir.path)
+    if case .saved(let info) = r { try! store.keepCopy(i.hash, info, from: to); try! store.trimCopies(limit) }
+    if case .refused(let why) = r { try! store.refuseCopy(i.hash, why) }
+    return r
+}
+func onDisk() -> Int { try! fm.contentsOfDirectory(atPath: store.files.path).filter { !$0.hasPrefix(".") }.count }
+// 两个目录里的同名文件，加一个文件夹
+try fm.createDirectory(at: box.appendingPathComponent("另一处"), withIntermediateDirectories: true)
+let same = [make("另一处/报告.txt", 5, 65), make("报告.txt", 5, 66), box.appendingPathComponent("项目.v2").path]
+_ = make("项目.v2/里面/深处.txt", 7, 67)
+let f1 = try store.add(files(same), date: t0)
+check({ if case .saved(let i) = keep(f1, limit: mb) { i.size == 17 } else { false } }() && store.copiesSize == 17, "存副本，大小按内容合计")
+check(keep(f1, limit: mb) == .same, "没变过就不重复存")
+check(usable(try store.item(f1)!) == same, "原文件还在时用原文件")
+for p in same { try fm.removeItem(atPath: p) }
+item = try store.item(f1)!
+var back = usable(item)
+check(back.count == 3 && back.allSatisfy { $0.hasPrefix(store.files.path) } && back.map { ($0 as NSString).lastPathComponent } == same.map { ($0 as NSString).lastPathComponent }, "原文件删掉后换成副本，文件名不变")
+check(fm.contents(atPath: back[0])?.first == 65 && fm.contents(atPath: back[1])?.first == 66 && fm.contents(atPath: back[2] + "/里面/深处.txt")?.count == 7, "同名文件没有串，文件夹里面也在")
+check(Capture.write(item, types: [:], files: back, plain: false, to: pb) && (pb.readObjects(forClasses: [NSURL.self]) as? [URL])?.count == 3, "能从副本粘贴")
+check(keep(f1, limit: mb) == .gone && store.copies[item.hash] != nil, "原文件没了时，旧副本不会被误删")
+store = try Store(dir: dir); check(usable(try store.item(f1)!) == back, "重新打开后副本还在")
+try store.delete(f1); check(onDisk() == 1, "删除后还能撤销，副本先留着")
+_ = try store.undoDelete(); check(usable(try store.items(in: "history")[0]) == back, "撤销后副本能用")
+
+let edited = make("会改.txt", 100), f2 = try store.add(files([edited]), date: t0 + 1)
+keep(f2, limit: mb); _ = make("会改.txt", 200)
+check({ if case .saved(let i) = keep(f2, limit: mb) { i.size == 200 } else { false } }(), "原文件改过，再复制时更新副本")
+_ = make("会改.txt", 2_000_000)
+let h2 = try store.item(f2)!.hash
+check(keep(f2, limit: mb) == .refused(.tooBig) && store.copies[h2] == nil && store.uncopied[h2] == .tooBig, "改得超过上限：不存，也不留旧内容，记下原因")
+store = try Store(dir: dir); check(store.uncopied[h2] == .tooBig, "重新打开后还知道是超过上限")
+check({ if case .saved = keep(f2, limit: 3 * mb) { store.uncopied[h2] == nil && store.copies[h2] != nil } else { false } }(), "调高上限后再复制就存下，标记去掉")
+keep(f2, limit: mb)        // 留一个没存成的标记，下面看清空时会不会去掉
+check(keep(try store.add(files([dir.deletingLastPathComponent().path])), limit: .max) == .refused(.unreadable), "不会把自己的数据目录套进副本里")
+
+print("副本上限")
+try store.clearHistory(); check(onDisk() == 0 && store.copies.isEmpty && store.uncopied.isEmpty, "清空历史时，副本和没存成的标记一起删掉")
+let four = try (0..<4).map { i in try store.add(files([make("大\(i).bin", 300_000, UInt8(i))]), date: t0 + Double(i)) }
+for id in four { keep(id, limit: 10 * mb) }
+let hashes = try four.map { try store.item($0)!.hash }
+func kept() -> [Int] { four.indices.filter { store.copies[hashes[$0]] != nil } }
+check(try kept() == [0, 1, 2, 3] && store.copiesOver(700_000).count == 2, "调低上限前，能算出要清几份")
+try store.moveToFront(four[0], touchDate: true)
+try store.trimCopies(950_000); check(kept() == [0, 2, 3], "超过上限先清最久没用的；刚用过的留着")
+check(try store.count(in: "history") == 4, "只清副本，记录都在")
+let before = (onDisk(), store.copiesSize)
+try store.pin(four[2], to: "y"); try store.pin(four[2], to: "z")
+check(before == (onDisk(), store.copiesSize), "放进两个分类：和历史共用同一份副本，不多存、不多算")
+check(try usable(store.items(in: "y")[0]) == usable(store.item(four[2])!), "分类和历史读的是同一个文件")
+try store.delete(try store.items(in: "z")[0].id); check(try store.copies[hashes[2]] != nil && store.items(in: "z").isEmpty, "从一个分类删掉，别处还能用")
+try store.trimCopies(700_000); check(try kept() == [0, 3] && store.uncopied[hashes[2]] == .evicted && store.items(in: "y").count == 1, "分类里的一样按时间清：副本删掉，记录还在并标明")
+check(keep(four[2], limit: 950_000) != .same && kept() == [0, 2, 3] && store.uncopied[hashes[2]] == nil, "再复制一次又有副本，标记去掉")
+try store.touch(try store.items(in: "y")[0].id); try store.trimCopies(300_000); check(kept() == [2], "刚从分类里用过的，算最近用过，留着")
+let five = try store.add(files([make("新.bin", 500_000)]))
+check({ if case .saved = keep(five, limit: 700_000) { kept().isEmpty && store.copiesSize == 500_000 } else { false } }(), "剩下的地方不够：删掉最老的，给新的腾出来")
+keep(four[2], limit: mb)
+check(try store.countExpired(Limits(count: 1, seconds: 0)) == 4 && store.prune(Limits(count: 1, seconds: 0)) == 4 && kept().isEmpty == false, "历史过期后，分类引用的副本还在")
+try store.clearHistory(); check(onDisk() == 1, "清空历史不影响分类里的副本")
+try store.delete(try store.items(in: "y")[0].id); store = try Store(dir: dir); try store.clearHistory()
+check(onDisk() == 0, "分类里的也删掉后，副本清干净")
+
+let locked = make("锁定.txt"); lchflags(locked, UInt32(UF_IMMUTABLE)); chmod(box.appendingPathComponent("另一处").path, 0o500)
+keep(try store.add(files([locked, box.appendingPathComponent("另一处").path])), limit: mb); try store.clearHistory()
+for _ in 0..<40 where !(try fm.contentsOfDirectory(atPath: store.files.path).isEmpty) { usleep(50_000) }
+check(try fm.contentsOfDirectory(atPath: store.files.path).isEmpty, "锁定、只读的文件，副本也能删干净")
+lchflags(locked, 0); chmod(box.appendingPathComponent("另一处").path, 0o700)
+let many = (0..<200).map { "/没有/很长很长很长很长很长的文件名 \($0).txt" }
+_ = try store.add(files(many)); check(try store.items(in: "history")[0].paths.count == 200, "一次复制很多文件，列表里也不截断")
+try store.clearHistory()
 
 let big = String(repeating: "长文本", count: 100_000)
 let bigID = try store.add(Capture.text(big + "尾巴"))
